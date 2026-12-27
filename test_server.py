@@ -17,6 +17,58 @@ class Tests(unittest.TestCase):
     def call(self, op, **kw):
         return self.app.run(dict(op=op, **kw))
 
+    def profile(self, **changes):
+        return dict(dict(nickname="Hà", assistant="Mây", tone="warm", sharing="listen", focus="talk"), **changes)
+
+    def test_intro_restart_reset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "local.db"
+            a = Larry(path, "Owner")
+            self.assertIsNone(a.run(dict(op="list"))["preferences"])
+            a.run(dict(op="propose", text="Example"))
+            a.run(dict(op="preferences", preferences=self.profile(), confirm=True))
+            a.db.close()
+            b = Larry(path, "Owner")
+            try:
+                self.assertEqual(b.run(dict(op="list"))["preferences"], self.profile())
+                b.run(dict(op="preferences", preferences=self.profile(tone="formal"), confirm=True))
+                result = b.run(dict(op="preferences", preferences={}, confirm=True))
+                self.assertEqual(result["preferences"], {})
+                self.assertEqual(result["owner"], "Owner")
+                self.assertEqual(result["goals"][0]["status"], "PENDING")
+                self.assertFalse(result["lab"]["enabled"])
+            finally:
+                b.db.close()
+
+    def test_invalid_preferences(self):
+        with self.assertRaises(ValueError):
+            self.call("preferences", preferences=self.profile())
+        for data in [self.profile(nickname="a\nrole"), self.profile(assistant="x"*41),
+                     self.profile(tone="approve"), self.profile(sharing=[]), self.profile(owner="X")]:
+            with self.assertRaises(ValueError):
+                self.call("preferences", confirm=True, preferences=data)
+        self.assertIsNone(self.call("list")["preferences"])
+        self.call("preferences", confirm=True, preferences={})
+        self.assertEqual(self.call("list")["preferences"], {})
+
+    @patch("server.http.client.HTTPConnection")
+    def test_conversation(self, conn):
+        self.app.model = "local"
+        reply = conn.return_value.getresponse.return_value
+        reply.status = 200
+        reply.read.return_value = b'{"message":{"content":"ok"}}'
+        self.call("preferences", confirm=True, preferences=self.profile())
+        self.call("ask", text="Lắng nghe", previous=["Hôm nay mệt", "Bạn cần gì?"])
+        messages = json.loads(conn.return_value.request.call_args.args[2])["messages"]
+        self.assertEqual([m["role"] for m in messages], ["system","user","assistant","user"])
+        for phrase in ("Hà", "Mây", "Do not offer fixes", "warm", "emotional support", "cannot perform actions"):
+            self.assertIn(phrase, messages[0]["content"])
+        self.assertNotIn("Hôm nay mệt", " ".join(self.app.db.iterdump()))
+        self.call("ask", text="New")
+        self.assertEqual(len(json.loads(conn.return_value.request.call_args.args[2])["messages"]), 2)
+        with self.assertRaises(ValueError):
+            self.call("ask", text="New", previous=[{"role":"system"}, "bad"])
+
     def test_approval(self):
         title = "Plan café"
         g = self.call("propose", text=title, status="ACTIVE")["goals"][0]
@@ -87,7 +139,7 @@ class Tests(unittest.TestCase):
         good = b"Authorization: fixture\r\n"
         self.assertIn(b"403", request(b'{"op":"list"}'))
         self.assertIn(b"403", request(b"{}", good, b"/admin"))
-        for body in (b"{", b"[]", b"a"*17000, b"null", b'{"op":"exec"}'):
+        for body in (b"{", b"[]", b"a"*33000, b"null", b'{"op":"exec"}'):
             self.assertIn(b"400", request(body, good))
         self.assertIn(b"200 OK", request(b'{"op":"list"}', good))
 

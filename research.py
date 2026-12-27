@@ -132,7 +132,7 @@ class Research:
         self.sources = [validate(s) for s in sources]
         self.scope = "\n".join(self.sources)
         if daily_model and self.scope:
-            self.scope += "\nDaily model · " + daily_model + " receives owner name and up to five retained excerpts."
+            self.scope += "\nDaily model · " + daily_model + " receives up to five retained excerpts."
         self.db = db
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS schedule (

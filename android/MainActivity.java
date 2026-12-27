@@ -27,6 +27,8 @@ public class MainActivity extends Activity {
     private EditText password, draft;
     private SSLSocketFactory tls;
     private boolean busy;
+    private JSONArray previous;
+    private String assistant = "Larry";
     private static final int INK = 0xff142e32, TEAL = 0xff00665c;
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -84,13 +86,15 @@ public class MainActivity extends Activity {
 
     private void heading(String note) {
         page.removeAllViews();
-        label("Larry", 34);
+        label(assistant, 34);
         status = label(note, 16);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         scroll.scrollTo(0, 0);
     }
 
     private void login() {
+        previous = null;
+        assistant = "Larry";
         tls = null;
         draft = null;
         heading("Connect over USB");
@@ -199,8 +203,83 @@ public class MainActivity extends Activity {
         button("Disconnect", false, () -> { password.setText(""); login(); });
     }
 
+    private RadioGroup choices(String title, String selected, String... options) {
+        label(title, 18);
+        RadioGroup group = new RadioGroup(this);
+        group.setSaveEnabled(false);
+        page.addView(group);
+        for (int i=0; i<options.length; i+=2) {
+            RadioButton item = new RadioButton(this);
+            item.setId(View.generateViewId());
+            item.setTag(options[i]);
+            item.setText(options[i+1]);
+            item.setTextColor(INK);
+            item.setTextSize(16);
+            item.setMinHeight(dp(48));
+            group.addView(item);
+            if (options[i].equals(selected)) group.check(item.getId());
+        }
+        return group;
+    }
+
+    private String selected(RadioGroup group) {
+        return (String) group.findViewById(group.getCheckedRadioButtonId()).getTag();
+    }
+
+    private void intro(JSONObject prefs, boolean first) {
+        draft = null;
+        previous = null;
+        heading(first ? "Chào bạn! Mình làm quen nhé?" : "Cách trò chuyện");
+        label("Bạn muốn mình gọi bạn là gì?", 18);
+        EditText nickname = field("Tên hoặc biệt danh");
+        nickname.setText(prefs.optString("nickname", ""));
+        label("Bạn muốn gọi mình là gì?", 18);
+        EditText name = field("Tên trợ lý");
+        name.setText(prefs.optString("assistant", "Larry"));
+        RadioGroup focus = choices("Bạn cần mình giúp gì nhất?", prefs.optString("focus", "flex"),
+                "flex", "Tùy từng lúc", "talk", "Tâm sự", "study", "Học và tìm hiểu", "plan", "Sắp xếp công việc");
+        RadioGroup tone = choices("Bạn thích cách nói chuyện nào?", prefs.optString("tone", "warm"),
+                "warm", "Gần gũi, nhẹ nhàng", "direct", "Ngắn gọn, thẳng thắn", "formal", "Lịch sự, chuyên nghiệp");
+        RadioGroup sharing = choices("Khi bạn tâm sự, mình nên làm gì?", prefs.optString("sharing", "ask"),
+                "ask", "Hỏi trước khi góp ý", "listen", "Lắng nghe, chỉ góp ý khi được hỏi",
+                "steps", "Lắng nghe rồi gợi ý một bước cụ thể");
+        label("Lưu trên PC của bạn. Khi trò chuyện, mô hình cục bộ sẽ nhận các lựa chọn này. Bạn có thể sửa hoặc xóa sau.", 15);
+        button("Lưu và tiếp tục", true, () -> {
+            String user = java.text.Normalizer.normalize(nickname.getText().toString().trim(), java.text.Normalizer.Form.NFC);
+            String bot = java.text.Normalizer.normalize(name.getText().toString().trim(), java.text.Normalizer.Form.NFC);
+            for (String n : new String[]{user, bot}) {
+                if (!n.matches("[\\p{L}\\p{N}_ .’'-]{1,40}") || !n.matches(".*[\\p{L}\\p{N}].*")) {
+                    status.setText("Hãy nhập hai tên có chữ hoặc số, tối đa 40 ký tự mỗi tên.");
+                    scroll.scrollTo(0,0);
+                    return;
+                }
+            }
+            try {
+                JSONObject fields = new JSONObject().put("nickname", user).put("assistant", bot)
+                        .put("focus", selected(focus)).put("tone", selected(tone)).put("sharing", selected(sharing));
+                send("preferences", 0, fields.toString());
+            } catch (JSONException e) { status.setText("Không thể lưu. Hãy thử lại."); }
+        });
+        if (first) button("Bỏ qua", false, () -> send("preferences", 0, "{}"));
+        else {
+            button("Hủy", false, () -> send("list", 0, ""));
+            if (prefs.length() > 0)
+                button("Xóa tùy chọn", false, () -> confirm("Xóa tùy chọn trò chuyện?",
+                        "Tên hiển thị và cách trò chuyện sẽ trở về mặc định. Mục tiêu và tài liệu vẫn được giữ.",
+                        "Xóa", () -> send("preferences", 0, "{}")));
+        }
+        button("Ngắt kết nối", false, () -> { password.setText(""); login(); });
+    }
+
     private void show(JSONObject data, String keep) throws JSONException {
-        heading("USB connected   /   " + data.getString("owner"));
+        JSONObject prefs = data.optJSONObject("preferences");
+        if (prefs == null && data.has("preferences")) {
+            intro(new JSONObject(), true);
+            return;
+        }
+        JSONObject profile = prefs == null ? new JSONObject() : prefs;
+        assistant = profile.optString("assistant", "Larry");
+        heading("Chào " + profile.optString("nickname", "bạn") + " · PC " + data.getString("owner"));
         String answer = data.getString("answer");
         JSONObject lab = data.getJSONObject("lab");
         if (lab.has("items")) {
@@ -208,18 +287,28 @@ public class MainActivity extends Activity {
             research(lab, data.getString("kind").equals("recall"), keep);
             return;
         }
-        button("Research & memory · " + lab.getInt("pending") + " to review", false,
-                () -> send("research", 0, ""));
+
         if (lab.getBoolean("enabled")) label("Daily research covers all active goals.", 15);
         if (!answer.isEmpty()) {
-            label(data.getString("kind").equals("report") ? "Activity" : "Model advice", 22);
+            label(data.getString("kind").equals("report") ? "Activity" : assistant, 22);
             label(answer, 17).setTextIsSelectable(true);
         }
-        draft = field("What do you want to work on?");
+        draft = field(data.getBoolean("chat") ? "Bạn muốn chia sẻ điều gì?" : "Mục tiêu của bạn");
+        if (!data.getBoolean("chat")) label("Để trò chuyện, hãy mở lại bước 5 trên PC và chọn mô hình Ollama.", 15);
         draft.setText(keep);
-        button("Propose goal", true, () -> send("propose", 0, draft.getText().toString()));
-        if (data.getBoolean("chat"))
-            button("Ask local model", false, () -> send("ask", 0, draft.getText().toString()));
+        if (data.getBoolean("chat")) {
+            button("Gửi cho " + assistant, true, () -> send("ask", 0, draft.getText().toString()));
+            if (previous != null) {
+                label("Lần gửi tiếp theo sẽ kèm một lượt trò chuyện vừa rồi.", 15);
+                button("Trò chuyện mới", false, () -> { previous = null; send("list", 0, ""); });
+            }
+        }
+        button("Propose goal", !data.getBoolean("chat"), () -> confirm("Lưu thành mục tiêu?",
+                "Nội dung này sẽ được lưu trên PC để bạn duyệt.", "Đề xuất",
+                () -> send("propose", 0, draft.getText().toString())));
+        button("Cách trò chuyện", false, () -> intro(profile, false));
+        button("Research & memory · " + lab.getInt("pending") + " to review", false,
+                () -> send("research", 0, ""));
         if (data.getBoolean("chat") && lab.getInt("kept") > 0)
             button("Ask with memory", false, () -> confirm("Use retained evidence?",
                     "Send your question and up to three matching findings to the PC model.",
@@ -258,10 +347,14 @@ public class MainActivity extends Activity {
         scroll.scrollTo(0,0);
         if (draft != null) draft.setEnabled(false);
         password.setEnabled(false);
+        JSONArray context = previous;
         worker.execute(() -> {
             HttpsURLConnection c = null;
             try {
                 JSONObject request = new JSONObject().put("op", op).put("text", text);
+                if (op.equals("preferences"))
+                    request = new JSONObject().put("op", op).put("preferences", new JSONObject(text)).put("confirm", true);
+                if (op.equals("ask") && context != null) request.put("previous", context);
                 if (op.equals("enable")) request.put("generation", id).put("confirm", true);
                 else if (id > 0 || op.equals("pause")) request.put("id", id).put("confirm", true);
                 c = (HttpsURLConnection)new URL("https://127.0.0.1:18763/v1").openConnection(Proxy.NO_PROXY);
@@ -295,7 +388,15 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     busy = false;
-                    try { show(result, keep); } catch (JSONException e) { login(); }
+                    try {
+                        previous = null;
+                        if (op.equals("ask")) {
+                            String reply = result.getString("answer");
+                            int length = Math.min(2000, reply.codePointCount(0, reply.length()));
+                            previous = new JSONArray().put(text.trim()).put(reply.substring(0,reply.offsetByCodePoints(0,length)));
+                        }
+                        show(result, keep);
+                    } catch (JSONException e) { login(); }
                 });
             } catch (Exception e) { fail("Check USB, certificate and PC service. Refresh before retrying."); }
             finally { if (c != null) c.disconnect(); }
