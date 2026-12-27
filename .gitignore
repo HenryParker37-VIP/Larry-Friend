@@ -1,0 +1,17 @@
+*
+!/.gitignore
+!/README.md
+!/server.py
+!/test_server.py
+!/build.py
+!/android/
+!/android/AndroidManifest.xml
+!/android/MainActivity.java
+!/PRODUCT.md
+!/research.py
+!/test_research.py
+!/BAT-DAU.md
+!/BAT-DAU.cmd
+!/PROMPT-AI-VI.txt
+!/setup_vi.py
+!/test_setup_vi.py
